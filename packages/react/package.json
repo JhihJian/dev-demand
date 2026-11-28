@@ -1,0 +1,21 @@
+{
+  "name": "@demand/react",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "在真实页面上查看每个分区用户需求的遮罩层。",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@demand/core": "*"
+  },
+  "peerDependencies": {
+    "react": ">=19",
+    "react-dom": ">=19"
+  }
+}
