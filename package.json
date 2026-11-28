@@ -7,7 +7,7 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "npm run test -w @demand/core && npm run test -w @demand/react",
+    "test": "node --test test/demand.test.ts && npm run test -w @demand/core && npm run test -w @demand/react",
     "typecheck": "npm run typecheck -w @demand/core && npm run typecheck -w @demand/react"
   },
   "devDependencies": {
