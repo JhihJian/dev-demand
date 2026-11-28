@@ -38,10 +38,8 @@ function regionHue(id: string): number {
 }
 
 export function regionColor(id: string): string {
-  // 黄绿段（hue 60 到 150）在白底上偏淡，亮度压低一截；其余段保持亮，在灰幕上清楚。
-  const hue = regionHue(id)
-  const light = hue >= 60 && hue < 150 ? 40 : 52
-  return `hsl(${hue} 70% ${light}%)`
+  // 低饱和：高饱和的纯色在灰幕上刺眼，像调试工具。这个档位在灰幕上柔和，在白底面板上做标题色也看得清。
+  return `hsl(${regionHue(id)} 38% 54%)`
 }
 
 /**
@@ -348,7 +346,7 @@ function Highlight({ id, rect }: { id: string; rect: DOMRect }) {
         width: rect.width,
         height: rect.height,
         borderColor: regionColor(id),
-        background: `hsl(${regionHue(id)} 70% 50% / 0.14)`,
+        background: `hsl(${regionHue(id)} 38% 50% / 0.16)`,
       }}
       aria-hidden="true"
     />
@@ -511,9 +509,10 @@ export const OVERLAY_CSS = `.${FREEZE_CLASS}, .${FREEZE_CLASS} * { pointer-event
 /* 三层从下到上：全屏浅幕 → 所有分区的白色边线 → 当前分区的高亮框与面板。 */
 .${OVERLAY_CLASS}-root { position: fixed; inset: 0; z-index: 2147482999; pointer-events: none; }
 .${OVERLAY_CLASS}-veil { position: absolute; inset: 0; background: rgba(15, 15, 15, 0.22); }
-.${OVERLAY_CLASS}-outline { position: absolute; pointer-events: none; border: 1.5px solid rgba(255, 255, 255, 0.95); border-radius: 3px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(0, 0, 0, 0.25); }
-/* 含住别人的是外层：线更粗更淡。被含住的是内层：更细更亮。两层能同时看见。 */
-.${OVERLAY_CLASS}-outline.is-outer { border-width: 2.5px; border-color: rgba(255, 255, 255, 0.55); }
+/* 边线颜色由 inline style 按 id 给，饱和度低，靠粗细和两侧暗边与灰幕分开，不靠亮度。 */
+.${OVERLAY_CLASS}-outline { position: absolute; pointer-events: none; border: 2px solid; border-radius: 3px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.3); }
+/* 含住别人的是外层：线更粗。被含住的是内层：更细。两层能同时看见。 */
+.${OVERLAY_CLASS}-outline.is-outer { border-width: 3px; }
 .${OVERLAY_CLASS}-outline-label { position: absolute; left: 0; top: 0; transform: translateY(-100%); padding: 1px 6px; font: 11px/1.5 ui-sans-serif, system-ui, sans-serif; color: #fff; background: rgba(0, 0, 0, 0.7); border-radius: 3px 3px 0 0; white-space: nowrap; }
 .${OVERLAY_CLASS}-highlight { position: fixed; z-index: 2147483000; pointer-events: none; box-shadow: 0 0 0 2px #d97706; border-radius: 4px; background: rgba(217, 119, 6, 0.08); }
 .${OVERLAY_CLASS}-panel { position: fixed; z-index: 2147483001; top: 16px; right: 16px; width: 360px; max-height: calc(100vh - 32px); overflow: auto; pointer-events: auto; background: #fff; color: #111; border: 1px solid #d4d4d4; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); font: 13px/1.6 ui-sans-serif, system-ui, sans-serif; text-align: left; }
