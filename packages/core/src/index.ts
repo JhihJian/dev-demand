@@ -128,10 +128,10 @@ export function check(regionIds: Iterable<string>, doc: DemandDoc): Issue[] {
   return issues
 }
 
-/** 从 TSX 源码里扫出 `useRegion('...')` 的分区 id，供一致性测试使用。 */
+/** 从 TSX 源码里扫出 `region('...')` 的分区 id，供一致性测试使用。 */
 export function regionIdsFromSource(tsx: string): string[] {
   const ids = new Set<string>()
-  const pattern = /\buseRegion\(\s*['"`]([a-z][a-z0-9-]*)['"`]\s*\)/g
+  const pattern = /\b(?:useRegion|region)\(\s*['"`]([a-z][a-z0-9-]*)['"`]\s*\)/g
   for (const match of tsx.matchAll(pattern)) ids.add(match[1])
   return [...ids]
 }

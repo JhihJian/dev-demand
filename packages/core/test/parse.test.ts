@@ -90,10 +90,11 @@ test('check 双向报告不一致', () => {
 
 test('从 TSX 源码扫出分区 id', () => {
   const tsx = `
-    const a = useRegion('project-list')
-    <aside {...useRegion("task-list")}>x</aside>
-    <b {...useRegion(  'task-list'  )} />
+    const a = region('project-list')
+    <aside {...region("task-list")}>x</aside>
+    <b {...region(  'task-list'  )} />
     <c data-demand-region="not-counted" />
+    <d {...region(other)}>不算，不是字面量</d>
   `
   assert.deepEqual(regionIdsFromSource(tsx), ['project-list', 'task-list'])
 })
