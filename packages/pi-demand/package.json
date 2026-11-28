@@ -1,0 +1,11 @@
+{
+  "name": "pi-demand",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "教 agent 创建与管理 DEMAND.md：用户亲自声明的页面需求。",
+  "license": "Apache-2.0",
+  "files": ["skills"],
+  "pi": {
+    "skills": ["./skills"]
+  }
+}
