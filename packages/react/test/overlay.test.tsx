@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, assert, test } from 'vitest'
-import { DemandProvider, collectRegions, copyText, hitTest, region, visibleRect, type RegionHit } from '../src/index.tsx'
+import { DemandProvider, collectRegions, copyText, hitTest, region, regionColor, visibleRect, type RegionHit } from '../src/index.tsx'
 
 const realGetComputedStyle = window.getComputedStyle
 
@@ -287,4 +287,52 @@ test('完全被裁掉的分区不画边线', () => {
   toggle()
   const labels = [...document.querySelectorAll('.demand-overlay-outline-label')].map((el) => el.textContent)
   assert.deepEqual(labels, ['main'])
+})
+
+test('分区颜色按 id 定：同一个 id 每次一样，不同 id 不一样，边线与高亮框与面板标题同色', () => {
+  assert.equal(regionColor('project-list'), regionColor('project-list'))
+  assert.notEqual(regionColor('project-list'), regionColor('task-list'))
+  render(<App />)
+  layout()
+  toggle()
+  // jsdom 会把 hsl() 读回成 rgb()，所以用计算值比对，不比字符串。
+  const colorOf = (id: string) => {
+    const probe = document.createElement('i')
+    probe.style.color = regionColor(id)
+    document.body.appendChild(probe)
+    const value = getComputedStyle(probe).color
+    probe.remove()
+    return value
+  }
+  const sidebarLine = document.querySelector<HTMLElement>('.demand-overlay-outline')!
+  assert.equal(sidebarLine.style.borderColor, colorOf('sidebar'))
+  assert.notEqual(colorOf('sidebar'), colorOf('main'))
+  // 悬停后高亮框与面板标题都用这个分区的颜色
+  fireEvent.pointerMove(window, { clientX: 100, clientY: 300 })
+  const highlight = document.querySelector<HTMLElement>('.demand-overlay-highlight')!
+  assert.equal(highlight.style.borderColor, sidebarLine.style.borderColor)
+  const title = screen.getByRole('dialog').querySelector<HTMLElement>('strong')!
+  assert.equal(title.style.color, sidebarLine.style.borderColor)
+})
+
+test('再点锁定的分区就解锁；已锁定时点空白也解锁；点别的分区切换', () => {
+  render(<App />)
+  layout()
+  toggle()
+  fireEvent.pointerMove(window, { clientX: 100, clientY: 300 })
+  fireEvent.click(window, { clientX: 100, clientY: 300 })
+  assert.ok(screen.getByRole('dialog').textContent?.includes('已锁定'))
+  // 再点同一分区：解锁
+  fireEvent.click(window, { clientX: 100, clientY: 300 })
+  assert.equal(screen.getByRole('dialog').textContent?.includes('已锁定'), false)
+  // 重新锁定，然后点别的分区：切换
+  fireEvent.click(window, { clientX: 100, clientY: 300 })
+  assert.ok(screen.getByRole('dialog').textContent?.includes('已锁定'))
+  assert.ok(screen.getByRole('dialog').textContent?.includes('右键菜单'))
+  fireEvent.click(window, { clientX: 500, clientY: 300 })
+  assert.ok(screen.getByRole('dialog').textContent?.includes('已锁定'))
+  assert.ok(screen.getByRole('dialog').textContent?.includes('第一个项目'))
+  // 已锁定时点空白：解锁
+  fireEvent.click(window, { clientX: 600, clientY: 700 })
+  assert.equal(screen.getByRole('dialog').textContent?.includes('已锁定'), false)
 })

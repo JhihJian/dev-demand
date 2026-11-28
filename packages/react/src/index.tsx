@@ -18,6 +18,32 @@ export { DemandParseError, check, parse, regionIdsFromSource, type DemandDoc, ty
 /** 分区标记属性名。 */
 export const REGION_ATTR = 'data-demand-region'
 
+/** 分区颜色的调色板大小，15 度一格。按 id 哈希取色，同一个分区每次都一样。 */
+const PALETTE = 24
+
+/**
+ * 分区的颜色。按 id 的字符和取模，同一个分区每次都是同一个颜色，
+ * 不是真随机：真随机刷一次就变，就没法用它来认分区。
+ * 饱和度与亮度固定，在灰幕和白色面板上都清楚。相邻 id 落在相邻格也不会撞色。
+ */
+/** 分区的主色相，0 到 360。 */
+function regionHue(id: string): number {
+  // FNV-1a：对「task-list / task-detail」这种只差后缀的 id 也能散开。
+  let hash = 0x811c9dc5
+  for (let i = 0; i < id.length; i++) {
+    hash ^= id.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return (hash % PALETTE) * (360 / PALETTE)
+}
+
+export function regionColor(id: string): string {
+  // 黄绿段（hue 60 到 150）在白底上偏淡，亮度压低一截；其余段保持亮，在灰幕上清楚。
+  const hue = regionHue(id)
+  const light = hue >= 60 && hue < 150 ? 40 : 52
+  return `hsl(${hue} 70% ${light}%)`
+}
+
 /**
  * 分区标记。摊到已有元素上即可，不需要 hook：
  *
@@ -129,9 +155,14 @@ function DemandOverlay() {
       )
     const onMove = (event: PointerEvent) => setHovered(hitsAt(event.clientX, event.clientY))
     const onLeave = () => setHovered(null)
-    // 页面被冻结，点击落在遮罩层所在的 document 上，坐标仍然有效。
+    // 点击：没锁定就锁命中的分区；锁定了，点同一分区或空白处解锁，点别的分区切换。
     const onClick = (event: MouseEvent) => {
-      setPinned((previous) => previous ?? hitsAt(event.clientX, event.clientY))
+      const hit = hitsAt(event.clientX, event.clientY)
+      setPinned((previous) => {
+        if (!previous) return hit
+        if (!hit || hit.element === previous.element) return null
+        return hit
+      })
     }
     // 锁定的矩形会随滚动与窗口变化而过期，这两件事发生时重算。
     const refresh = () => {
@@ -180,7 +211,7 @@ function DemandOverlay() {
       <div className={`${OVERLAY_CLASS}-root`}>
         <div className={`${OVERLAY_CLASS}-veil`} aria-hidden="true" />
         <Outlines skip={shownRect} version={layoutVersion} />
-        {shownRect ? <Highlight rect={shownRect} /> : null}
+        {shownRect ? <Highlight id={shown!.id} rect={shownRect} /> : null}
         <Panel
           key={shown?.id ?? 'global'}
           region={shown?.id ?? null}
@@ -226,10 +257,18 @@ function Outlines({ skip, version }: { skip: DOMRect | null; version: number }) 
           <div
             key={`${hit.id}-${index}`}
             className={`${OVERLAY_CLASS}-outline${outer ? ' is-outer' : ''}`}
-            style={{ left: hit.rect!.left, top: hit.rect!.top, width: hit.rect!.width, height: hit.rect!.height }}
+            style={{
+              left: hit.rect!.left,
+              top: hit.rect!.top,
+              width: hit.rect!.width,
+              height: hit.rect!.height,
+              borderColor: regionColor(hit.id),
+            }}
             aria-hidden="true"
           >
-            <span className={`${OVERLAY_CLASS}-outline-label`}>{hit.id}</span>
+            <span className={`${OVERLAY_CLASS}-outline-label`} style={{ background: regionColor(hit.id) }}>
+              {hit.id}
+            </span>
           </div>
         )
       })}
@@ -299,11 +338,18 @@ export function hitTest(hits: RegionHit[], x: number, y: number): RegionHit | nu
   return best
 }
 
-function Highlight({ rect }: { rect: DOMRect }) {
+function Highlight({ id, rect }: { id: string; rect: DOMRect }) {
   return (
     <div
       className={`${OVERLAY_CLASS}-highlight`}
-      style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
+      style={{
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+        borderColor: regionColor(id),
+        background: `hsl(${regionHue(id)} 70% 50% / 0.14)`,
+      }}
       aria-hidden="true"
     />
   )
@@ -378,7 +424,7 @@ function Panel({
       onClick={(event) => event.stopPropagation()}
     >
       <header className={`${OVERLAY_CLASS}-head`}>
-        <strong>{region ?? title}</strong>
+        <strong style={{ color: region ? regionColor(region) : undefined }}>{region ?? title}</strong>
         <span className={`${OVERLAY_CLASS}-hint`}>
           {pinned
             ? '已锁定 · 改字后复制 · Esc 解锁'
