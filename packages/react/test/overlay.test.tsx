@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, assert, test } from 'vitest'
-import { DemandProvider, collectRegions, hitTest, region, visibleRect, type RegionHit } from '../src/index.tsx'
+import { DemandProvider, collectRegions, copyText, hitTest, region, visibleRect, type RegionHit } from '../src/index.tsx'
 
 const realGetComputedStyle = window.getComputedStyle
 
@@ -147,4 +147,113 @@ test('StrictMode 下样式只注入一次', () => {
   )
   toggle()
   assert.equal(document.querySelectorAll('#demand-overlay-style').length, 1)
+})
+
+/** 给每个分区一个固定矩形，jsdom 没有布局。 */
+function layout() {
+  const boxes: Record<string, DOMRect> = {
+    sidebar: new DOMRect(0, 0, 200, 600),
+    main: new DOMRect(200, 0, 800, 600),
+  }
+  for (const hit of collectRegions()) {
+    Object.defineProperty(hit.element, 'getBoundingClientRect', { configurable: true, value: () => boxes[hit.id] })
+  }
+}
+
+test('点击锁定分区：鼠标移到别处不切换，每条可改字，复制的是改后的内容', () => {
+  render(<App />)
+  toggle()
+  layout()
+  const clip: string[] = []
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text: string) => void clip.push(text) },
+  })
+  fireEvent.pointerMove(window, { clientX: 100, clientY: 300 })
+  fireEvent.click(window, { clientX: 100, clientY: 300 })
+  const dialog = screen.getByRole('dialog')
+  assert.ok(dialog.textContent?.includes('已锁定'))
+  // 鼠标移到主区，面板仍然显示侧栏
+  fireEvent.pointerMove(window, { clientX: 500, clientY: 300 })
+  assert.ok(screen.getByRole('dialog').textContent?.includes('右键菜单'))
+  assert.equal(screen.getByRole('dialog').textContent?.includes('第一个项目'), false)
+  // 锁定后出现可编辑的文本框，改字后复制的是改后的
+  const edit = screen.getByLabelText('第 1 条需求，可改字') as HTMLTextAreaElement
+  fireEvent.change(edit, { target: { value: '项目操作只从工具栏按钮发起。' } })
+  fireEvent.click(screen.getByLabelText('复制这条需求'))
+  assert.deepEqual(clip, ['按 试点页「sidebar」分区的要求：项目操作只从工具栏按钮发起。'])
+  // 复制整个分区
+  fireEvent.click(screen.getByLabelText('复制这个分区的全部需求'))
+  assert.equal(clip[1], '项目操作只从工具栏按钮发起。')
+})
+
+test('Esc 两级：锁定了先解锁回到悬停，再按才退出', () => {
+  render(<App />)
+  toggle()
+  layout()
+  fireEvent.pointerMove(window, { clientX: 100, clientY: 300 })
+  fireEvent.click(window, { clientX: 100, clientY: 300 })
+  assert.ok(screen.getByRole('dialog').textContent?.includes('已锁定'))
+  fireEvent.keyDown(window, { key: 'Escape' })
+  assert.ok(screen.getByRole('dialog'))
+  assert.equal(screen.getByRole('dialog').textContent?.includes('已锁定'), false)
+  // 解锁后又跟鼠标走
+  fireEvent.pointerMove(window, { clientX: 500, clientY: 300 })
+  assert.ok(screen.getByRole('dialog').textContent?.includes('第一个项目'))
+  fireEvent.keyDown(window, { key: 'Escape' })
+  assert.equal(screen.queryByRole('dialog'), null)
+})
+
+test('点空白处不锁定，保持悬停态', () => {
+  render(<App />)
+  toggle()
+  layout()
+  fireEvent.click(window, { clientX: 600, clientY: 700 })
+  assert.equal(screen.getByRole('dialog').textContent?.includes('已锁定'), false)
+})
+
+test('copyText：没有 navigator.clipboard 时退到 execCommand', async () => {
+  // 局域网用 IP 访问不是安全上下文，navigator.clipboard 不存在。
+  const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+  let copied = ''
+  document.execCommand = ((command: string) => {
+    if (command !== 'copy') return false
+    copied = document.querySelector<HTMLTextAreaElement>('textarea[readonly]')?.value ?? ''
+    return true
+  }) as typeof document.execCommand
+  try {
+    assert.equal(await copyText('回退路径'), true)
+    assert.equal(copied, '回退路径')
+    // 临时 textarea 用完就删，不在 body 里留东西
+    assert.equal(document.querySelectorAll('textarea[readonly]').length, 0)
+  } finally {
+    if (saved) Object.defineProperty(navigator, 'clipboard', saved)
+  }
+})
+
+test('copyText：两条路都不通返回 false，不抛', async () => {
+  const saved = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+  const realExec = document.execCommand
+  document.execCommand = () => false
+  try {
+    assert.equal(await copyText('不会到剪贴板'), false)
+  } finally {
+    if (saved) Object.defineProperty(navigator, 'clipboard', saved)
+    document.execCommand = realExec
+  }
+})
+
+test('激活后页面冻结，但面板里的按钮和文本框仍然可点', () => {
+  // 这条用注入的真实样式表算，jsdom 的 getComputedStyle 能算 pointer-events。
+  render(<App />)
+  toggle()
+  layout()
+  fireEvent.pointerMove(window, { clientX: 100, clientY: 300 })
+  fireEvent.click(window, { clientX: 100, clientY: 300 })
+  const aside = document.querySelector('aside[data-demand-region="sidebar"]')!
+  assert.equal(getComputedStyle(aside).pointerEvents, 'none', '页面元素被冻结')
+  assert.equal(getComputedStyle(screen.getByLabelText('第 1 条需求，可改字')).pointerEvents, 'auto', '面板里的文本框可点')
+  assert.equal(getComputedStyle(screen.getByLabelText('复制这条需求')).pointerEvents, 'auto', '面板里的按钮可点')
 })

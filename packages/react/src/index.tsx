@@ -74,15 +74,21 @@ function DemandOverlay() {
   const context = useContext(DemandContext)
   const [active, setActive] = useState(false)
   const [hovered, setHovered] = useState<RegionHit | null>(null)
+  // 点击分区后锁定：面板与高亮框不再跟鼠标走，方便改字与复制。
+  const [pinned, setPinned] = useState<RegionHit | null>(null)
 
   useEffect(injectStyle, [])
 
-  // 快捷键：Ctrl/Cmd+Shift+D 切换，Esc 退出。挂在 window 上，卸载时移除。
+  // 快捷键：Ctrl/Cmd+Shift+D 切换。Esc 两级：锁定了先解锁，没锁定才退出。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && active) {
         event.preventDefault()
-        setActive(false)
+        setPinned((previous) => {
+          if (previous) return null
+          setActive(false)
+          return null
+        })
         return
       }
       if (
@@ -99,10 +105,11 @@ function DemandOverlay() {
     return () => window.removeEventListener('keydown', onKey)
   }, [active])
 
-  // 激活时冻结页面：所有元素 pointer-events 关掉，面板自己开着。退出时清掉悬停态。
+  // 激活时冻结页面：所有元素 pointer-events 关掉，面板自己开着。退出时清掉状态。
   useEffect(() => {
     if (!active) {
       setHovered(null)
+      setPinned(null)
       return
     }
     document.body.classList.add(FREEZE_CLASS)
@@ -112,33 +119,54 @@ function DemandOverlay() {
   // 指针移动时做命中测试。分区按属性现找，不缓存：折叠、切页、懒加载都会改 DOM。
   useEffect(() => {
     if (!active) return
-    const onMove = (event: PointerEvent) => {
-      const hits = collectRegions().map((entry) => ({
-        ...entry,
-        rect: visibleRect(entry.element),
-      }))
-      setHovered(hitTest(hits, event.clientX, event.clientY))
-    }
-    window.addEventListener('pointermove', onMove)
+    const hitsAt = (x: number, y: number) =>
+      hitTest(
+        collectRegions().map((entry) => ({ ...entry, rect: visibleRect(entry.element) })),
+        x,
+        y,
+      )
+    const onMove = (event: PointerEvent) => setHovered(hitsAt(event.clientX, event.clientY))
     const onLeave = () => setHovered(null)
+    // 页面被冻结，点击落在遮罩层所在的 document 上，坐标仍然有效。
+    const onClick = (event: MouseEvent) => {
+      setPinned((previous) => previous ?? hitsAt(event.clientX, event.clientY))
+    }
+    // 锁定的矩形会随滚动与窗口变化而过期，这两件事发生时重算。
+    const refresh = () =>
+      setPinned((previous) => {
+        if (!previous) return null
+        const current = collectRegions().find((hit) => hit.element === previous.element)
+        return current ? { ...current, rect: visibleRect(current.element) } : null
+      })
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('click', onClick)
+    window.addEventListener('resize', refresh)
+    window.addEventListener('scroll', refresh, true)
     document.documentElement.addEventListener('mouseleave', onLeave)
     return () => {
       window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('click', onClick)
+      window.removeEventListener('resize', refresh)
+      window.removeEventListener('scroll', refresh, true)
       document.documentElement.removeEventListener('mouseleave', onLeave)
     }
   }, [active])
 
   if (!active) return null
 
-  const demands = hovered && context?.doc ? demandsOf(context.doc, hovered.id) : []
+  const shown = pinned ?? hovered
+  const demands = shown && context?.doc ? demandsOf(context.doc, shown.id) : []
   return (
     <>
-      {hovered?.rect ? <Highlight rect={hovered.rect} /> : null}
+      {shown?.rect ? <Highlight rect={shown.rect} /> : null}
       <Panel
-        hovered={hovered?.id ?? null}
+        key={shown?.id ?? 'global'}
+        region={shown?.id ?? null}
+        pinned={pinned !== null}
         demands={demands}
         error={context?.error ?? null}
         doc={context?.doc ?? null}
+        onUnpin={() => setPinned(null)}
       />
     </>
   )
@@ -216,42 +244,89 @@ function Highlight({ rect }: { rect: DOMRect }) {
   )
 }
 
+/** 复制出去的一句话：粘进 agent 会话就能驱动一次修改。 */
+export function demandPhrase(title: string, region: string | null, demand: string): string {
+  return region
+    ? `按 ${title}「${region}」分区的要求：${demand}`
+    : `按 ${title} 的全局要求：${demand}`
+}
+
+/**
+ * 写剪贴板。局域网用 IP 访问时不是安全上下文，navigator.clipboard 不存在，
+ * 退到 execCommand：它被标记为废弃，但所有浏览器仍然支持，且不受安全上下文限制。
+ * 两条路都不通才返回 false，调用方什么都不做：DEMAND 里常写着禁用 alert。
+ */
+export async function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // 没权限或被策略拦下，走下面的回退。
+    }
+  }
+  const field = document.createElement('textarea')
+  field.value = text
+  field.setAttribute('readonly', '')
+  field.style.position = 'fixed'
+  field.style.top = '0'
+  field.style.opacity = '0'
+  document.body.appendChild(field)
+  field.select()
+  const ok = document.execCommand('copy')
+  field.remove()
+  return ok
+}
+
 function Panel({
-  hovered,
+  region,
+  pinned,
   demands,
   error,
   doc,
+  onUnpin,
 }: {
-  hovered: string | null
+  region: string | null
+  pinned: boolean
   demands: string[]
   error: Error | null
   doc: DemandDoc | null
+  onUnpin: () => void
 }) {
-  const [copied, setCopied] = useState<number | null>(null)
-  const copy = async (index: number) => {
-    const text = `按 ${doc?.title ?? 'DEMAND.md'}「${hovered ?? ''}」分区的要求：${demands[index]}`
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(index)
-      window.setTimeout(() => setCopied(null), 1200)
-    } catch {
-      // 剪贴板不可用（非 https、非回环）时什么都不做：DEMAND 里常写着禁用 alert。
-      setCopied(null)
-    }
+  // 锁定后每条可以改字：改完再复制，把修正后的原话交给 agent 去改 DEMAND.md。
+  const [edits, setEdits] = useState<Record<number, string>>({})
+  const [copied, setCopied] = useState<string | null>(null)
+  const title = doc?.title ?? 'DEMAND.md'
+  const textOf = (list: string[], index: number) => edits[index] ?? list[index]
+  const copy = async (key: string, text: string) => {
+    if (!(await copyText(text))) return
+    setCopied(key)
+    window.setTimeout(() => setCopied(null), 1200)
   }
+  const copyAll = () => copy('all', demands.map((_, index) => textOf(demands, index)).join('\n'))
   return (
-    <aside className={`${OVERLAY_CLASS}-panel`} role="dialog" aria-label="分区的用户需求">
+    <aside
+      className={`${OVERLAY_CLASS}-panel`}
+      role="dialog"
+      aria-label="分区的用户需求"
+      // 面板里的点击不能冒泡到 window，否则会被当成页面上的一次命中。
+      onClick={(event) => event.stopPropagation()}
+    >
       <header className={`${OVERLAY_CLASS}-head`}>
-        <strong>{hovered ?? (doc?.title ?? '需求')}</strong>
+        <strong>{region ?? title}</strong>
         <span className={`${OVERLAY_CLASS}-hint`}>
-          {hovered ? 'Esc 退出 · Ctrl/Cmd+Shift+D 切换' : '把鼠标移到页面的某个分区上'}
+          {pinned
+            ? '已锁定 · 改字后复制 · Esc 解锁'
+            : region
+              ? '点击锁定 · Esc 退出 · Ctrl/Cmd+Shift+D 切换'
+              : '把鼠标移到页面的某个分区上，点击锁定'}
         </span>
       </header>
       {error ? <p className={`${OVERLAY_CLASS}-error`}>DEMAND.md 解析失败：{error.message}</p> : null}
-      {hovered && demands.length === 0 ? (
+      {region && demands.length === 0 ? (
         <p className={`${OVERLAY_CLASS}-empty`}>这个分区还没有记录需求。</p>
       ) : null}
-      {!hovered && doc && doc.global.length > 0 ? (
+      {!region && doc && doc.global.length > 0 ? (
         <>
           <h4 className={`${OVERLAY_CLASS}-sub`}>全局要求</h4>
           <ol className={`${OVERLAY_CLASS}-list`}>
@@ -261,17 +336,51 @@ function Panel({
           </ol>
         </>
       ) : null}
-      <ol className={`${OVERLAY_CLASS}-list`}>
-        {demands.map((text, index) => (
-          <li key={index} className={`${OVERLAY_CLASS}-item`}>
-            <span>{text}</span>
+      {region && demands.length > 0 ? (
+        <div className={`${OVERLAY_CLASS}-actions`}>
+          <button
+            type="button"
+            className={`${OVERLAY_CLASS}-copy`}
+            onClick={() => void copyAll()}
+            aria-label="复制这个分区的全部需求"
+          >
+            {copied === 'all' ? '已复制' : '复制整个分区'}
+          </button>
+          {pinned ? (
             <button
               type="button"
               className={`${OVERLAY_CLASS}-copy`}
-              onClick={() => void copy(index)}
+              onClick={onUnpin}
+              aria-label="解锁，回到悬停"
+            >
+              解锁
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      <ol className={`${OVERLAY_CLASS}-list`}>
+        {demands.map((original, index) => (
+          <li key={index} className={`${OVERLAY_CLASS}-item`}>
+            {pinned ? (
+              <textarea
+                className={`${OVERLAY_CLASS}-edit`}
+                value={textOf(demands, index)}
+                onChange={(event) =>
+                  setEdits((previous) => ({ ...previous, [index]: event.target.value }))
+                }
+                rows={Math.max(2, Math.ceil(textOf(demands, index).length / 24))}
+                aria-label={`第 ${index + 1} 条需求，可改字`}
+              />
+            ) : (
+              <span>{original}</span>
+            )}
+            <button
+              type="button"
+              className={`${OVERLAY_CLASS}-copy`}
+              onClick={() => void copy(String(index), demandPhrase(title, region, textOf(demands, index)))}
               aria-label="复制这条需求"
             >
-              {copied === index ? '已复制' : '复制'}
+              {copied === String(index) ? '已复制' : '复制'}
             </button>
           </li>
         ))}
@@ -285,6 +394,9 @@ export const FREEZE_CLASS = 'demand-freeze'
 
 /** 遮罩需要的全部样式，挂在固定类名下，不碰宿主选择器。 */
 export const OVERLAY_CSS = `.${FREEZE_CLASS}, .${FREEZE_CLASS} * { pointer-events: none !important; }
+/* 面板及其后代要一起开：pointer-events 不会从 auto 继承，只开面板自身的话按钮和文本框仍然点不到。
+   冻结规则带 !important，这里也必须带，同为 !important 时后声明的赢。 */
+.${OVERLAY_CLASS}-panel, .${OVERLAY_CLASS}-panel * { pointer-events: auto !important; }
 .${OVERLAY_CLASS}-highlight { position: fixed; z-index: 2147483000; pointer-events: none; box-shadow: 0 0 0 2px #d97706, 0 0 0 9999px rgba(0, 0, 0, 0.25); border-radius: 4px; }
 .${OVERLAY_CLASS}-panel { position: fixed; z-index: 2147483001; top: 16px; right: 16px; width: 360px; max-height: calc(100vh - 32px); overflow: auto; pointer-events: auto; background: #fff; color: #111; border: 1px solid #d4d4d4; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); font: 13px/1.6 ui-sans-serif, system-ui, sans-serif; text-align: left; }
 .${OVERLAY_CLASS}-head { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-bottom: 1px solid #e5e5e5; }
@@ -292,6 +404,9 @@ export const OVERLAY_CSS = `.${FREEZE_CLASS}, .${FREEZE_CLASS} * { pointer-event
 .${OVERLAY_CLASS}-list { margin: 0; padding: 8px 12px 12px; list-style: none; }
 .${OVERLAY_CLASS}-item { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; border-bottom: 1px dashed #ececec; }
 .${OVERLAY_CLASS}-item span { flex: 1; }
+.${OVERLAY_CLASS}-actions { display: flex; gap: 8px; padding: 8px 12px 0; }
+.${OVERLAY_CLASS}-edit { flex: 1; font: inherit; color: inherit; padding: 4px 6px; border: 1px solid #d4d4d4; border-radius: 4px; background: #fafafa; resize: vertical; min-height: 2.6em; box-sizing: border-box; }
+.${OVERLAY_CLASS}-edit:focus { outline: 2px solid #d97706; outline-offset: -1px; background: #fff; }
 .${OVERLAY_CLASS}-copy { flex: none; font: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid #d4d4d4; border-radius: 3px; background: #fafafa; cursor: pointer; color: #525252; }
 .${OVERLAY_CLASS}-error { margin: 0; padding: 10px 12px; color: #b91c1c; }
 .${OVERLAY_CLASS}-empty { margin: 0; padding: 10px 12px; color: #737373; }`
