@@ -1,0 +1,14 @@
+{
+  "name": "@demand/core",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "DEMAND.md 的解析与校验：用户亲自声明的页面需求。",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p ."
+  }
+}

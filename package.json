@@ -1,0 +1,17 @@
+{
+  "name": "dev-demand",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "npm run test -w @demand/core && npm run test -w @demand/react",
+    "typecheck": "npm run typecheck -w @demand/core && npm run typecheck -w @demand/react"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "5.7"
+  }
+}
