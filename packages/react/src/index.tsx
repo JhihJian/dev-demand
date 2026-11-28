@@ -76,6 +76,8 @@ function DemandOverlay() {
   const [hovered, setHovered] = useState<RegionHit | null>(null)
   // 点击分区后锁定：面板与高亮框不再跟鼠标走，方便改字与复制。
   const [pinned, setPinned] = useState<RegionHit | null>(null)
+  // 滚动、resize、折叠切换会改分区矩形，边线靠它触发重算。
+  const [layoutVersion, setLayoutVersion] = useState(0)
 
   useEffect(injectStyle, [])
 
@@ -132,18 +134,32 @@ function DemandOverlay() {
       setPinned((previous) => previous ?? hitsAt(event.clientX, event.clientY))
     }
     // 锁定的矩形会随滚动与窗口变化而过期，这两件事发生时重算。
-    const refresh = () =>
+    const refresh = () => {
+      setLayoutVersion((v) => v + 1)
       setPinned((previous) => {
         if (!previous) return null
         const current = collectRegions().find((hit) => hit.element === previous.element)
         return current ? { ...current, rect: visibleRect(current.element) } : null
       })
+    }
+    // 页面自己改了 DOM（折叠、切页、懒加载）时矩形也会变。
+    // 遮罩自己也在 body 里渲染，回调里排除自己的子树，否则会自激。
+    const observer = new MutationObserver((mutations) => {
+      const root = document.querySelector(`.${OVERLAY_CLASS}-root`)
+      const external = mutations.some((m) => !(root && (m.target === root || root.contains(m.target as Node))))
+      if (external) setLayoutVersion((v) => v + 1)
+    })
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] })
+    // 首帧时样式可能还没算完（字体、异步 CSS），下一帧再量一次。
+    const frame = requestAnimationFrame(() => setLayoutVersion((v) => v + 1))
     window.addEventListener('pointermove', onMove)
     window.addEventListener('click', onClick)
     window.addEventListener('resize', refresh)
     window.addEventListener('scroll', refresh, true)
     document.documentElement.addEventListener('mouseleave', onLeave)
     return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('click', onClick)
       window.removeEventListener('resize', refresh)
@@ -154,20 +170,69 @@ function DemandOverlay() {
 
   if (!active) return null
 
+  // 当前展示的分区（锁定的优先于悬停的），它的边线由高亮框画，常驻边线里跳过。
   const shown = pinned ?? hovered
+  const shownRect = shown?.rect ?? null
   const demands = shown && context?.doc ? demandsOf(context.doc, shown.id) : []
   return (
     <>
-      {shown?.rect ? <Highlight rect={shown.rect} /> : null}
-      <Panel
-        key={shown?.id ?? 'global'}
-        region={shown?.id ?? null}
-        pinned={pinned !== null}
-        demands={demands}
-        error={context?.error ?? null}
-        doc={context?.doc ?? null}
-        onUnpin={() => setPinned(null)}
-      />
+      {/* 三层从下到上：全屏浅幕 → 所有分区的白色边线 → 当前分区的高亮框与面板。 */}
+      <div className={`${OVERLAY_CLASS}-root`}>
+        <div className={`${OVERLAY_CLASS}-veil`} aria-hidden="true" />
+        <Outlines skip={shownRect} version={layoutVersion} />
+        {shownRect ? <Highlight rect={shownRect} /> : null}
+        <Panel
+          key={shown?.id ?? 'global'}
+          region={shown?.id ?? null}
+          pinned={pinned !== null}
+          demands={demands}
+          error={context?.error ?? null}
+          doc={context?.doc ?? null}
+          onUnpin={() => setPinned(null)}
+        />
+      </div>
+    </>
+  )
+}
+
+/**
+ * 给每个可见分区画一圈白色边线，让人一眼看到页面被切成了哪几块。
+ * 嵌套时子分区线更细更亮，外层线更粗更淡，两层能同时看见。
+ * 边线不接事件，鼠标落点仍由命中测试决定。
+ *
+ * 矩形只在 version 变化时重算：指针移动不改矩形，滚动、resize、折叠切换才会。
+ */
+function Outlines({ skip, version }: { skip: DOMRect | null; version: number }) {
+  // version 只用来让 React 在滚动、resize、DOM 变化后重跑这段；指针移动不会改矩形，不触发。
+  void version
+  const rects = collectRegions()
+    .map((hit) => ({ id: hit.id, rect: visibleRect(hit.element) }))
+    .filter((hit) => hit.rect)
+  const same = (a: DOMRect, b: DOMRect | null) =>
+    !!b &&
+    Math.abs(a.left - b.left) < 1 &&
+    Math.abs(a.top - b.top) < 1 &&
+    Math.abs(a.width - b.width) < 1 &&
+    Math.abs(a.height - b.height) < 1
+  // 含住别人的是外层，线更粗更淡；被含住的是内层，线更细更亮。
+  const contains = (a: DOMRect, b: DOMRect) =>
+    a.left <= b.left + 1 && a.top <= b.top + 1 && a.right >= b.right - 1 && a.bottom >= b.bottom - 1 && !(a.width === b.width && a.height === b.height)
+  return (
+    <>
+      {rects.map((hit, index) => {
+        if (same(hit.rect!, skip)) return null
+        const outer = rects.some((other) => other !== hit && contains(hit.rect!, other.rect!))
+        return (
+          <div
+            key={`${hit.id}-${index}`}
+            className={`${OVERLAY_CLASS}-outline${outer ? ' is-outer' : ''}`}
+            style={{ left: hit.rect!.left, top: hit.rect!.top, width: hit.rect!.width, height: hit.rect!.height }}
+            aria-hidden="true"
+          >
+            <span className={`${OVERLAY_CLASS}-outline-label`}>{hit.id}</span>
+          </div>
+        )
+      })}
     </>
   )
 }
@@ -397,7 +462,14 @@ export const OVERLAY_CSS = `.${FREEZE_CLASS}, .${FREEZE_CLASS} * { pointer-event
 /* 面板及其后代要一起开：pointer-events 不会从 auto 继承，只开面板自身的话按钮和文本框仍然点不到。
    冻结规则带 !important，这里也必须带，同为 !important 时后声明的赢。 */
 .${OVERLAY_CLASS}-panel, .${OVERLAY_CLASS}-panel * { pointer-events: auto !important; }
-.${OVERLAY_CLASS}-highlight { position: fixed; z-index: 2147483000; pointer-events: none; box-shadow: 0 0 0 2px #d97706, 0 0 0 9999px rgba(0, 0, 0, 0.25); border-radius: 4px; }
+/* 三层从下到上：全屏浅幕 → 所有分区的白色边线 → 当前分区的高亮框与面板。 */
+.${OVERLAY_CLASS}-root { position: fixed; inset: 0; z-index: 2147482999; pointer-events: none; }
+.${OVERLAY_CLASS}-veil { position: absolute; inset: 0; background: rgba(15, 15, 15, 0.22); }
+.${OVERLAY_CLASS}-outline { position: absolute; pointer-events: none; border: 1.5px solid rgba(255, 255, 255, 0.95); border-radius: 3px; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(0, 0, 0, 0.25); }
+/* 含住别人的是外层：线更粗更淡。被含住的是内层：更细更亮。两层能同时看见。 */
+.${OVERLAY_CLASS}-outline.is-outer { border-width: 2.5px; border-color: rgba(255, 255, 255, 0.55); }
+.${OVERLAY_CLASS}-outline-label { position: absolute; left: 0; top: 0; transform: translateY(-100%); padding: 1px 6px; font: 11px/1.5 ui-sans-serif, system-ui, sans-serif; color: #fff; background: rgba(0, 0, 0, 0.7); border-radius: 3px 3px 0 0; white-space: nowrap; }
+.${OVERLAY_CLASS}-highlight { position: fixed; z-index: 2147483000; pointer-events: none; box-shadow: 0 0 0 2px #d97706; border-radius: 4px; background: rgba(217, 119, 6, 0.08); }
 .${OVERLAY_CLASS}-panel { position: fixed; z-index: 2147483001; top: 16px; right: 16px; width: 360px; max-height: calc(100vh - 32px); overflow: auto; pointer-events: auto; background: #fff; color: #111; border: 1px solid #d4d4d4; border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); font: 13px/1.6 ui-sans-serif, system-ui, sans-serif; text-align: left; }
 .${OVERLAY_CLASS}-head { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-bottom: 1px solid #e5e5e5; }
 .${OVERLAY_CLASS}-hint, .${OVERLAY_CLASS}-sub { color: #737373; font-size: 12px; margin: 0; }

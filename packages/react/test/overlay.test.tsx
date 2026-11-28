@@ -257,3 +257,34 @@ test('激活后页面冻结，但面板里的按钮和文本框仍然可点', ()
   assert.equal(getComputedStyle(screen.getByLabelText('第 1 条需求，可改字')).pointerEvents, 'auto', '面板里的文本框可点')
   assert.equal(getComputedStyle(screen.getByLabelText('复制这条需求')).pointerEvents, 'auto', '面板里的按钮可点')
 })
+
+test('激活后铺一层浅幕，每个可见分区画白色边线并标 id；当前分区由高亮框画，不重复', () => {
+  render(<App />)
+  layout()
+  toggle()
+  const veil = document.querySelector('.demand-overlay-veil')!
+  assert.ok(veil, '有浅幕')
+  assert.equal(getComputedStyle(veil).pointerEvents, 'none', '幕不接事件')
+  const labels = [...document.querySelectorAll('.demand-overlay-outline-label')].map((el) => el.textContent)
+  assert.deepEqual(labels.sort(), ['main', 'sidebar'])
+  const outline = document.querySelector('.demand-overlay-outline')!
+  assert.equal(getComputedStyle(outline).pointerEvents, 'none', '边线不接事件')
+  assert.equal(getComputedStyle(outline).borderTopStyle, 'solid')
+  // 悬停侧栏后，侧栏的边线消失，由高亮框代替
+  fireEvent.pointerMove(window, { clientX: 100, clientY: 300 })
+  const after = [...document.querySelectorAll('.demand-overlay-outline-label')].map((el) => el.textContent)
+  assert.deepEqual(after, ['main'])
+  assert.ok(document.querySelector('.demand-overlay-highlight'))
+})
+
+test('完全被裁掉的分区不画边线', () => {
+  render(<App />)
+  // 侧栏的矩形为空（被裁光），只有主区有线
+  const boxes: Record<string, DOMRect> = { sidebar: new DOMRect(0, 0, 0, 0), main: new DOMRect(200, 0, 800, 600) }
+  for (const hit of collectRegions()) {
+    Object.defineProperty(hit.element, 'getBoundingClientRect', { configurable: true, value: () => boxes[hit.id] })
+  }
+  toggle()
+  const labels = [...document.querySelectorAll('.demand-overlay-outline-label')].map((el) => el.textContent)
+  assert.deepEqual(labels, ['main'])
+})
