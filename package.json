@@ -2,6 +2,8 @@
   "name": "dev-demand",
   "version": "0.1.0",
   "private": true,
+  "description": "把用户亲自声明的页面需求记在 DEMAND.md 里，在真实页面上对着分区核对，并让 agent 改页面之前先读它。",
+  "license": "Apache-2.0",
   "type": "module",
   "workspaces": [
     "packages/*"
@@ -9,6 +11,10 @@
   "scripts": {
     "test": "node --test test/demand.test.ts && npm run test -w @demand/core && npm run test -w @demand/react",
     "typecheck": "npm run typecheck -w @demand/core && npm run typecheck -w @demand/react"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JhihJian/dev-demand.git"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.3",
